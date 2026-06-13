@@ -1,12 +1,17 @@
 package ai.adaptive.hhassistant;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
-import android.text.InputType;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -20,7 +25,6 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URLEncoder;
 import java.net.URL;
@@ -36,6 +40,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    static final String PREFS = "hh-assistant";
+    static final String PENDING_COVER = "pendingCover";
+    static final String PENDING_VACANCY = "pendingVacancy";
+    static final String PENDING_ENABLED = "pendingEnabled";
+
     private static final int BG = Color.rgb(12, 18, 31);
     private static final int CARD = Color.rgb(20, 30, 48);
     private static final int CARD_SOFT = Color.rgb(26, 39, 61);
@@ -49,13 +58,13 @@ public class MainActivity extends Activity {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile boolean running = false;
-    private EditText tokenInput, resumeIdInput, queryInput, resumeTextInput, coverInput, dailyLimitInput;
+    private EditText queryInput, resumeTextInput, coverInput, dailyLimitInput, minScoreInput;
     private TextView scoreView, logView, statusPill, statTodayView, statSuccessView, statSkippedView, statLimitView;
     private SharedPreferences prefs;
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = getSharedPreferences("hh-assistant", MODE_PRIVATE);
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         buildUi();
         refreshStats();
     }
@@ -63,7 +72,6 @@ public class MainActivity extends Activity {
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18), dp(18), dp(18), dp(28));
@@ -76,23 +84,19 @@ public class MainActivity extends Activity {
         root.addView(actionsCard());
         root.addView(helpCard());
         root.addView(logCard());
-
         setContentView(scroll);
     }
 
     private View heroCard() {
         LinearLayout card = card();
         card.setBackground(rounded(Color.rgb(18, 27, 43), dp(24), RED));
-
         LinearLayout top = row();
-        TextView kicker = text("HH.RU АССИСТЕНТ", 12, RED, true);
-        top.addView(kicker, weightParams(1));
-        statusPill = pill("Готов к запуску", GREEN);
+        top.addView(text("HH.RU АССИСТЕНТ", 12, RED, true), weightParams(1));
+        statusPill = pill("Готов", GREEN);
         top.addView(statusPill);
         card.addView(top);
-
-        card.addView(text("Автоотклики и контроль", 27, TEXT, true));
-        TextView sub = text("Меню показывает дневной прогресс, помогает проверить настройки и напоминает безопасный порядок подключения к hh.ru.", 14, Color.rgb(203, 213, 225), false);
+        card.addView(text("Полуавтомат откликов", 27, TEXT, true));
+        TextView sub = text("Ищет вакансии через публичный API, открывает официальный экран отклика hh.ru, вставляет письмо через Accessibility и оставляет финальную отправку тебе.", 14, Color.rgb(203, 213, 225), false);
         sub.setLineSpacing(dp(2), 1.0f);
         card.addView(sub);
         return card;
@@ -102,21 +106,18 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setLayoutParams(sectionParams());
-
         LinearLayout first = row();
         statTodayView = statCard("Сегодня", "0/30", RED);
-        statSuccessView = statCard("Успешно", "0", GREEN);
+        statSuccessView = statCard("Открыто", "0", GREEN);
         first.addView(statTodayView, weightParams(1));
         first.addView(spacer(dp(10), 1));
         first.addView(statSuccessView, weightParams(1));
-
         LinearLayout second = row();
         statSkippedView = statCard("Пропущено", "0", AMBER);
         statLimitView = statCard("Лимит", "30", BLUE);
         second.addView(statSkippedView, weightParams(1));
         second.addView(spacer(dp(10), 1));
         second.addView(statLimitView, weightParams(1));
-
         wrap.addView(first);
         wrap.addView(second);
         return wrap;
@@ -124,7 +125,6 @@ public class MainActivity extends Activity {
 
     private TextView statCard(String title, String value, int accent) {
         TextView v = text(title + "\n" + value, 14, TEXT, true);
-        v.setTextColor(TEXT);
         v.setLineSpacing(dp(4), 1.0f);
         v.setPadding(dp(14), dp(14), dp(14), dp(14));
         v.setBackground(rounded(CARD, dp(18), accent));
@@ -134,19 +134,15 @@ public class MainActivity extends Activity {
 
     private View settingsCard() {
         LinearLayout card = card();
-        card.addView(sectionTitle("Настройки поиска", "Проверь токен, резюме, запрос и дневной лимит перед запуском."));
-
-        tokenInput = input("HH access token", true, prefs.getString("token", ""));
-        resumeIdInput = input("Resume ID", false, prefs.getString("resumeId", ""));
-        queryInput = input("Поиск вакансий, например: Android developer", false, prefs.getString("query", ""));
-        dailyLimitInput = input("Лимит откликов в день, максимум 100", false, prefs.getString("dailyLimit", "30"));
+        card.addView(sectionTitle("Настройки поиска", "Токен HH и Resume ID больше не нужны: поиск публичный, отклик открывается в твоей сессии hh.ru."));
+        queryInput = input("Поиск вакансий, например: Android developer Москва", false, prefs.getString("query", ""));
+        dailyLimitInput = input("Лимит открытых откликов в день, максимум 100", false, prefs.getString("dailyLimit", "30"));
+        minScoreInput = input("Минимальное совпадение резюме с вакансией, %", false, prefs.getString("minScore", "45"));
         coverInput = input("Сопроводительное письмо", false, prefs.getString("cover", "Здравствуйте! Заинтересовала вакансия. Готов обсудить опыт и задачи."));
-        resumeTextInput = multiInput("Текст резюме для анализа и улучшения", prefs.getString("resumeText", ""));
-
-        card.addView(tokenInput);
-        card.addView(resumeIdInput);
+        resumeTextInput = multiInput("Текст резюме для анализа и подбора", prefs.getString("resumeText", ""));
         card.addView(queryInput);
         card.addView(dailyLimitInput);
+        card.addView(minScoreInput);
         card.addView(coverInput);
         card.addView(text("Анализ резюме", 17, TEXT, true));
         card.addView(resumeTextInput);
@@ -155,22 +151,23 @@ public class MainActivity extends Activity {
 
     private View actionsCard() {
         LinearLayout card = card();
-        card.addView(sectionTitle("Меню действий", "Сначала можно оценить резюме, потом запускать отклики."));
-
+        card.addView(sectionTitle("Меню действий", "Сначала включи сервис специальных возможностей, затем запускай подбор."));
+        Button accessibilityButton = secondaryButton("Открыть настройки Accessibility");
         Button analyzeButton = primaryButton("Проанализировать резюме", BLUE);
-        Button startButton = primaryButton("Запустить автоотклики", RED);
+        Button startButton = primaryButton("Подобрать и открыть отклики", RED);
         Button stopButton = secondaryButton("Остановить");
         scoreView = mutedBox("Оценка и рекомендации появятся здесь.");
-
+        card.addView(accessibilityButton);
         card.addView(analyzeButton);
         card.addView(scoreView);
         card.addView(startButton);
         card.addView(stopButton);
-
+        accessibilityButton.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         analyzeButton.setOnClickListener(v -> analyzeResume());
-        startButton.setOnClickListener(v -> startAutoApply());
+        startButton.setOnClickListener(v -> startAssistedApply());
         stopButton.setOnClickListener(v -> {
             running = false;
+            prefs.edit().putBoolean(PENDING_ENABLED, false).apply();
             statusPill.setText("Остановка...");
             statusPill.setTextColor(AMBER);
             appendLog("Остановка запрошена пользователем.");
@@ -180,13 +177,13 @@ public class MainActivity extends Activity {
 
     private View helpCard() {
         LinearLayout card = card();
-        card.addView(sectionTitle("Помощь с подключением hh.ru", "Короткая памятка, чтобы не искать шаги заново."));
-        card.addView(helpLine("1", "Войди на сайт hh.ru под своим аккаунтом работодателя/соискателя."));
-        card.addView(helpLine("2", "Скопируй Resume ID из ссылки на резюме: это длинный код после /resume/."));
-        card.addView(helpLine("3", "Получи HH access token через официальное OAuth-приложение hh.ru и вставь его в поле token."));
-        card.addView(helpLine("4", "Укажи поисковый запрос как на сайте: должность, стек, город или формат работы."));
-        card.addView(helpLine("5", "Начни с лимита 10–30 в день. При 403 или 429 приложение само остановится."));
-        card.addView(mutedBox("Безопасность: приложение использует только API hh.ru, не обходит капчу, лимиты и антибот-защиту."));
+        card.addView(sectionTitle("Как это работает", "Без API-токена соискателя и без приватных endpoint'ов."));
+        card.addView(helpLine("1", "Войди в hh.ru в браузере или приложении на телефоне."));
+        card.addView(helpLine("2", "Открой настройки Accessibility и включи сервис HH Assistant."));
+        card.addView(helpLine("3", "Запусти подбор: приложение найдёт вакансии и откроет официальный apply_alternate_url."));
+        card.addView(helpLine("4", "Сервис попробует нажать “Откликнуться” и вставить письмо в поле сообщения."));
+        card.addView(helpLine("5", "Финальную отправку подтверждай сам. Это безопаснее, чем полностью автоматический бот."));
+        card.addView(mutedBox("Важно: UI hh.ru может меняться. Если сервис не нашёл кнопку/поле, письмо уже скопировано в буфер обмена — вставь его вручную."));
         return card;
     }
 
@@ -201,93 +198,118 @@ public class MainActivity extends Activity {
     private void analyzeResume() {
         saveInputs();
         refreshStats();
-        String resume = resumeTextInput.getText().toString();
-        String query = queryInput.getText().toString();
-        ResumeReview review = ResumeAnalyzer.review(resume, query);
+        ResumeReview review = ResumeAnalyzer.review(resumeTextInput.getText().toString(), queryInput.getText().toString());
         scoreView.setText("Оценка: " + review.score + "/100\n\n" + review.report + "\nУлучшенная версия:\n" + review.improvedText);
         appendLog("Резюме проанализировано: " + review.score + "/100.");
     }
 
-    private void startAutoApply() {
+    private void startAssistedApply() {
         saveInputs();
         refreshStats();
         if (running) {
-            appendLog("Автоотклики уже запущены.");
+            appendLog("Подбор уже запущен.");
             return;
         }
-        String token = tokenInput.getText().toString().trim();
-        String resumeId = resumeIdInput.getText().toString().trim();
         String query = queryInput.getText().toString().trim();
-        if (token.isEmpty() || resumeId.isEmpty() || query.isEmpty()) {
-            appendLog("Заполни HH token, Resume ID и поисковый запрос.");
+        if (query.isEmpty()) {
+            appendLog("Заполни поисковый запрос.");
             return;
         }
         int dailyLimit = Math.min(100, Math.max(1, parseInt(dailyLimitInput.getText().toString(), 30)));
+        int minScore = Math.min(100, Math.max(0, parseInt(minScoreInput.getText().toString(), 45)));
         running = true;
         statusPill.setText("Запущено");
         statusPill.setTextColor(GREEN);
-        appendLog("Старт: лимит " + dailyLimit + " откликов/день, пауза 45 секунд.");
-        executor.submit(() -> runAutoApply(token, resumeId, query, coverInput.getText().toString(), dailyLimit));
+        String resumeText = resumeTextInput.getText().toString();
+        String cover = coverInput.getText().toString();
+        appendLog("Старт: лимит " + dailyLimit + ", минимум совпадения " + minScore + "%, пауза 75 секунд.");
+        executor.submit(() -> runAssistedApply(query, resumeText, cover, dailyLimit, minScore));
     }
 
-    private void runAutoApply(String token, String resumeId, String query, String cover, int dailyLimit) {
-        Set<String> updated = new HashSet<>(prefs.getStringSet(todayKey(), new HashSet<>()));
-        int sent = updated.size();
+    private void runAssistedApply(String query, String resumeText, String cover, int dailyLimit, int minScore) {
+        Set<String> openedToday = new HashSet<>(prefs.getStringSet(todayKey(), new HashSet<>()));
+        int opened = openedToday.size();
         try {
-            List<Vacancy> vacancies = HhApi.searchVacancies(query, token, 0, Math.min(100, dailyLimit));
+            List<Vacancy> vacancies = HhApi.searchVacancies(query, 0, Math.min(100, dailyLimit));
             appendLog("Найдено вакансий: " + vacancies.size());
             for (Vacancy vacancy : vacancies) {
                 if (!running) break;
-                if (sent >= dailyLimit) {
-                    appendLog("Дневной лимит достигнут: " + sent + ".");
+                if (opened >= dailyLimit) {
+                    appendLog("Дневной лимит достигнут: " + opened + ".");
                     break;
                 }
-                if (updated.contains(vacancy.id)) {
+                if (openedToday.contains(vacancy.id)) {
                     incrementCounter("skippedCount");
-                    appendLog("Пропуск: уже откликались — " + vacancy.name);
+                    appendLog("Пропуск: уже открывали сегодня — " + vacancy.name);
                     continue;
                 }
-                int match = ResumeAnalyzer.matchScore(resumeTextInput.getText().toString(), vacancy.name + " " + vacancy.snippet);
-                if (match < 45) {
+                if (vacancy.applyUrl == null || vacancy.applyUrl.isEmpty()) {
                     incrementCounter("skippedCount");
-                    appendLog("Пропуск: низкое совпадение " + match + "% — " + vacancy.name);
+                    appendLog("Пропуск: нет ссылки отклика — " + vacancy.name);
                     continue;
                 }
-                HhApi.ApplyResult result = HhApi.apply(token, resumeId, vacancy.id, cover);
-                if (result.stopImmediately) {
-                    appendLog("Остановлено из-за ответа hh.ru: " + result.message);
-                    running = false;
-                    break;
-                }
-                if (result.success) {
-                    updated.add(vacancy.id);
-                    sent++;
-                    prefs.edit().putStringSet(todayKey(), updated).putInt("successCount", prefs.getInt("successCount", 0) + 1).apply();
-                } else {
+                if (vacancy.hasTest) {
                     incrementCounter("skippedCount");
+                    appendLog("Пропуск: есть тестовое задание — " + vacancy.name);
+                    continue;
                 }
-                appendLog(result.message + " — " + vacancy.name);
-                Thread.sleep(45_000);
+                int match = ResumeAnalyzer.matchScore(resumeText, vacancy.name + " " + vacancy.snippet);
+                if (match < minScore) {
+                    incrementCounter("skippedCount");
+                    appendLog("Пропуск: совпадение " + match + "% — " + vacancy.name);
+                    continue;
+                }
+                String message = vacancy.responseLetterRequired ? cover : cover;
+                prepareAccessibility(vacancy.name, message);
+                openUrl(vacancy.applyUrl);
+                openedToday.add(vacancy.id);
+                opened++;
+                prefs.edit()
+                        .putStringSet(todayKey(), openedToday)
+                        .putInt("successCount", prefs.getInt("successCount", 0) + 1)
+                        .apply();
+                appendLog("Открыт отклик: " + vacancy.name + " (" + match + "%). Финальную отправку подтверди вручную.");
+                Thread.sleep(75_000);
             }
         } catch (Exception e) {
             appendLog("Ошибка: " + e.getMessage());
         } finally {
             running = false;
+            prefs.edit().putBoolean(PENDING_ENABLED, false).apply();
             runOnUiThread(() -> {
-                statusPill.setText("Готов к запуску");
+                statusPill.setText("Готов");
                 statusPill.setTextColor(GREEN);
                 refreshStats();
             });
-            appendLog("Автоотклики завершены.");
+            appendLog("Подбор завершён.");
         }
+    }
+
+    private void prepareAccessibility(String vacancyName, String cover) {
+        prefs.edit()
+                .putBoolean(PENDING_ENABLED, true)
+                .putString(PENDING_VACANCY, vacancyName)
+                .putString(PENDING_COVER, cover)
+                .apply();
+        runOnUiThread(() -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("hh-cover-letter", cover));
+        });
+    }
+
+    private void openUrl(String url) {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
     }
 
     private void saveInputs() {
         prefs.edit()
-                .putString("token", tokenInput.getText().toString())
-                .putString("resumeId", resumeIdInput.getText().toString())
                 .putString("query", queryInput.getText().toString())
                 .putString("dailyLimit", dailyLimitInput.getText().toString())
+                .putString("minScore", minScoreInput.getText().toString())
                 .putString("cover", coverInput.getText().toString())
                 .putString("resumeText", resumeTextInput.getText().toString())
                 .apply();
@@ -299,7 +321,7 @@ public class MainActivity extends Activity {
         int success = prefs.getInt("successCount", today);
         int skipped = prefs.getInt("skippedCount", 0);
         statTodayView.setText("Сегодня\n" + today + "/" + limit);
-        statSuccessView.setText("Успешно\n" + success);
+        statSuccessView.setText("Открыто\n" + success);
         statSkippedView.setText("Пропущено\n" + skipped);
         statLimitView.setText("Лимит\n" + limit);
     }
@@ -310,7 +332,7 @@ public class MainActivity extends Activity {
     }
 
     private String todayKey() {
-        return "applied-" + new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+        return "opened-" + new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
     }
 
     private static int parseInt(String value, int fallback) {
@@ -385,7 +407,6 @@ public class MainActivity extends Activity {
         e.setHintTextColor(MUTED);
         e.setBackground(rounded(CARD_SOFT, dp(14), LINE));
         e.setPadding(dp(12), dp(10), dp(12), dp(10));
-        if (password) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         e.setLayoutParams(marginParams());
         return e;
     }
@@ -468,12 +489,15 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    static class Vacancy { String id, name, snippet; }
+    static class Vacancy {
+        String id, name, snippet, applyUrl, alternateUrl;
+        boolean responseLetterRequired, hasTest;
+    }
 
     static class HhApi {
-        static List<Vacancy> searchVacancies(String query, String token, int page, int perPage) throws Exception {
+        static List<Vacancy> searchVacancies(String query, int page, int perPage) throws Exception {
             String url = "https://api.hh.ru/vacancies?text=" + URLEncoder.encode(query, "UTF-8") + "&page=" + page + "&per_page=" + perPage;
-            JSONObject root = new JSONObject(request("GET", url, token, null).body);
+            JSONObject root = new JSONObject(request(url).body);
             JSONArray items = root.optJSONArray("items");
             List<Vacancy> result = new ArrayList<>();
             if (items == null) return result;
@@ -482,6 +506,10 @@ public class MainActivity extends Activity {
                 Vacancy v = new Vacancy();
                 v.id = item.optString("id");
                 v.name = item.optString("name");
+                v.applyUrl = item.optString("apply_alternate_url", "");
+                v.alternateUrl = item.optString("alternate_url", "");
+                v.responseLetterRequired = item.optBoolean("response_letter_required", false);
+                v.hasTest = item.optBoolean("has_test", false);
                 JSONObject s = item.optJSONObject("snippet");
                 v.snippet = s == null ? "" : s.optString("requirement", "") + " " + s.optString("responsibility", "");
                 result.add(v);
@@ -489,37 +517,11 @@ public class MainActivity extends Activity {
             return result;
         }
 
-        static ApplyResult apply(String token, String resumeId, String vacancyId, String message) throws Exception {
-            String body = "resume_id=" + enc(resumeId) + "&vacancy_id=" + enc(vacancyId) + "&message=" + enc(message);
-            Response response = request("POST", "https://api.hh.ru/negotiations", token, body);
-            ApplyResult result = new ApplyResult();
-            if (response.code == 201 || response.code == 200 || response.code == 204) {
-                result.success = true;
-                result.message = "Отклик отправлен";
-            } else if (response.code == 403 || response.code == 429) {
-                result.stopImmediately = true;
-                result.message = "лимит/защита hh.ru, код " + response.code;
-            } else {
-                result.message = "не отправлено, код " + response.code + ": " + response.body;
-            }
-            return result;
-        }
-
-        private static String enc(String value) throws Exception {
-            return URLEncoder.encode(value == null ? "" : value, "UTF-8");
-        }
-
-        private static Response request(String method, String urlText, String token, String body) throws Exception {
+        private static Response request(String urlText) throws Exception {
             HttpURLConnection c = (HttpURLConnection) new URL(urlText).openConnection();
-            c.setRequestMethod(method);
-            c.setRequestProperty("User-Agent", "HH-Auto-Apply-Assistant/1.0");
+            c.setRequestMethod("GET");
+            c.setRequestProperty("User-Agent", "HH-Assisted-Apply/2.0");
             c.setRequestProperty("Accept", "application/json");
-            if (token != null && !token.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + token);
-            if (body != null) {
-                c.setDoOutput(true);
-                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
-                try (OutputStream os = c.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
-            }
             int code = c.getResponseCode();
             BufferedReader br = new BufferedReader(new InputStreamReader(code >= 400 ? c.getErrorStream() : c.getInputStream(), StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
@@ -528,11 +530,11 @@ public class MainActivity extends Activity {
             Response r = new Response();
             r.code = code;
             r.body = sb.toString();
+            if (code >= 400) throw new IllegalStateException("hh.ru code " + code + ": " + r.body);
             return r;
         }
 
         static class Response { int code; String body; }
-        static class ApplyResult { boolean success; boolean stopImmediately; String message; }
     }
 
     static class ResumeReview { int score; String report; String improvedText; }
